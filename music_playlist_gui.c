@@ -14,8 +14,10 @@
  */
 
 #define WIN32_LEAN_AND_MEAN
+#define COBJMACROS
+#define _STRSAFE_H_INCLUDED_
 #include <windows.h>
-#include <mmsystem.h>
+#include <dshow.h>
 #include <commdlg.h>
 #include <ctype.h>
 #include <math.h>
@@ -469,17 +471,29 @@ static int  g_volumePct = 80;
 static int  g_isMuted = 0;
 static double g_cdAngle = 0.0;
 static int  g_cdSpinning = 0;
+static IGraphBuilder *g_pGraph = NULL;
+static IMediaControl *g_pControl = NULL;
+static IBasicAudio   *g_pAudio = NULL;
 
 /* =========================================================================
- * WINMM REAL AUDIO PLAYBACK (.mp3 / .wav)
+ * DIRECTSHOW REAL AUDIO PLAYBACK (.mp3 / .wav / .m4a / .wma)
  * ========================================================================= */
 static void audioStop(void) {
-    if (g_isAudioOpen) {
-        mciSendStringA("stop current_song", NULL, 0, NULL);
-        mciSendStringA("close current_song", NULL, 0, NULL);
-        g_isAudioOpen = 0;
-        g_isPaused = 0;
+    if (g_pControl) {
+        IMediaControl_Stop(g_pControl);
+        IMediaControl_Release(g_pControl);
+        g_pControl = NULL;
     }
+    if (g_pAudio) {
+        IBasicAudio_Release(g_pAudio);
+        g_pAudio = NULL;
+    }
+    if (g_pGraph) {
+        IGraphBuilder_Release(g_pGraph);
+        g_pGraph = NULL;
+    }
+    g_isAudioOpen = 0;
+    g_isPaused = 0;
 }
 
 static void audioApplyVolume(void) {
@@ -487,16 +501,10 @@ static void audioApplyVolume(void) {
     if (effectivePct < 0) effectivePct = 0;
     if (effectivePct > 100) effectivePct = 100;
 
-    /* Set system waveOut volume (works for WAV and fallback) */
-    WORD chan = (WORD)((effectivePct * 0xFFFF) / 100);
-    DWORD dwVol = ((DWORD)chan << 16) | (DWORD)chan;
-    waveOutSetVolume(NULL, dwVol);
-
-    /* Set MCI stream volume 0..1000 (works for MP3 mpegvideo) */
-    if (g_isAudioOpen) {
-        char cmd[64];
-        snprintf(cmd, sizeof(cmd), "setaudio current_song volume to %d", effectivePct * 10);
-        mciSendStringA(cmd, NULL, 0, NULL);
+    if (g_pAudio) {
+        /* DirectShow volume: -10000 (silence) to 0 (100% full volume) */
+        long db = (effectivePct == 0) ? -10000L : (long)(2000.0 * log10((double)effectivePct / 100.0));
+        IBasicAudio_put_Volume(g_pAudio, db);
     }
 
     if (hLblVolume) {
@@ -519,48 +527,72 @@ static void audioPlayCurrentSong(void) {
     const char *path = g_sys.playlist.current->song.filePath;
     if (path[0] == '\0') return;
 
-    char cmd[MAX_PATH + 96];
-    snprintf(cmd, sizeof(cmd), "open \"%s\" type mpegvideo alias current_song", path);
-    if (mciSendStringA(cmd, NULL, 0, NULL) != 0) {
-        snprintf(cmd, sizeof(cmd), "open \"%s\" alias current_song", path);
-        if (mciSendStringA(cmd, NULL, 0, NULL) != 0) {
-            return;
-        }
+    wchar_t wPath[MAX_PATH];
+    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, wPath, MAX_PATH) == 0) {
+        MultiByteToWideChar(CP_ACP, 0, path, -1, wPath, MAX_PATH);
     }
-    if (mciSendStringA("play current_song", NULL, 0, NULL) == 0) {
-        g_isAudioOpen = 1;
-        g_isPaused = 0;
-        audioApplyVolume();
-    } else {
-        mciSendStringA("close current_song", NULL, 0, NULL);
+
+    HRESULT hr = CoCreateInstance(&CLSID_FilterGraph, NULL, CLSCTX_INPROC_SERVER,
+                                  &IID_IGraphBuilder, (void **)&g_pGraph);
+    if (FAILED(hr) || !g_pGraph) {
+        MessageBoxA(NULL, "Failed to initialize Windows DirectShow audio.", "Audio Error", MB_ICONWARNING);
+        audioStop();
+        return;
+    }
+
+    hr = IGraphBuilder_RenderFile(g_pGraph, wPath, NULL);
+    if (FAILED(hr)) {
+        char err[256];
+        snprintf(err, sizeof(err), "Could not open audio file (HRESULT 0x%08lx).\nTry a standard .mp3, .wav, .wma, or .m4a file.", (unsigned long)hr);
+        MessageBoxA(NULL, err, "Audio Error", MB_ICONWARNING);
+        audioStop();
+        return;
+    }
+
+    IGraphBuilder_QueryInterface(g_pGraph, &IID_IMediaControl, (void **)&g_pControl);
+    IGraphBuilder_QueryInterface(g_pGraph, &IID_IBasicAudio, (void **)&g_pAudio);
+    if (!g_pControl) {
+        audioStop();
+        return;
+    }
+
+    g_isAudioOpen = 1;
+    g_isPaused = 0;
+    audioApplyVolume();
+    hr = IMediaControl_Run(g_pControl);
+    if (FAILED(hr)) {
+        audioStop();
     }
 }
 
 static void audioTogglePause(void) {
-    if (!g_isAudioOpen) {
+    if (!g_isAudioOpen || !g_pControl) {
         audioPlayCurrentSong();
         return;
     }
     if (g_isPaused) {
-        mciSendStringA("resume current_song", NULL, 0, NULL);
+        IMediaControl_Run(g_pControl);
         g_isPaused = 0;
     } else {
-        mciSendStringA("pause current_song", NULL, 0, NULL);
+        IMediaControl_Pause(g_pControl);
         g_isPaused = 1;
     }
 }
 
 static int browseAudioFile(HWND hwnd, char *outPath, int maxLen) {
-    OPENFILENAMEA ofn;
+    wchar_t wFile[MAX_PATH];
+    wFile[0] = L'\0';
+    OPENFILENAMEW ofn;
     memset(&ofn, 0, sizeof(ofn));
-    outPath[0] = '\0';
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = hwnd;
-    ofn.lpstrFilter = "Audio Files (*.mp3;*.wav)\0*.mp3;*.wav\0All Files (*.*)\0*.*\0";
-    ofn.lpstrFile = outPath;
-    ofn.nMaxFile = (DWORD)maxLen;
+    ofn.lpstrFilter = L"Audio Files (*.mp3;*.wav;*.m4a;*.wma)\0*.mp3;*.wav;*.m4a;*.wma\0All Files (*.*)\0*.*\0";
+    ofn.lpstrFile = wFile;
+    ofn.nMaxFile = MAX_PATH;
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-    return GetOpenFileNameA(&ofn);
+    if (!GetOpenFileNameW(&ofn)) return 0;
+    WideCharToMultiByte(CP_UTF8, 0, wFile, -1, outPath, maxLen, NULL, NULL);
+    return 1;
 }
 
 static void addGenreInOrderToList(const GenreTreeNode *root, HWND hList) {
@@ -1274,6 +1306,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow) {
     (void)hPrev;
     (void)lpCmd;
 
+    CoInitialize(NULL);
     initMusicSystem(&g_sys);
 
     WNDCLASSA wcCd;
@@ -1313,5 +1346,6 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow) {
     }
 
     freeMusicSystem(&g_sys);
+    CoUninitialize();
     return (int)msg.wParam;
 }

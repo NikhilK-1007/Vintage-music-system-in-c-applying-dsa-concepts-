@@ -8,7 +8,7 @@ if errorlevel 1 exit /b 1
 %GCC% -Wall -Wextra -std=c11 test_playlist.c -o test_playlist.exe
 if errorlevel 1 exit /b 1
 
-%GCC% -Wall -Wextra -std=c11 music_playlist_gui.c -o music_playlist_gui.exe -lwinmm -lcomdlg32 -mwindows
+%GCC% -Wall -Wextra -std=c11 music_playlist_gui.c -o music_playlist_gui.exe -lole32 -lstrmiids -luuid -lcomdlg32 -mwindows
 if errorlevel 1 exit /b 1
 
 echo Build succeeded! Running automated tests...
