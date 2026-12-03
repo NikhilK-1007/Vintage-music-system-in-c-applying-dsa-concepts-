@@ -441,6 +441,10 @@ enum {
     ID_LBL_CLOCK,
     ID_CD_PANEL,
     ID_LBL_CD_INFO,
+    ID_LBL_VOLUME,
+    ID_BTN_VOL_DOWN,
+    ID_BTN_VOL_MUTE,
+    ID_BTN_VOL_UP,
     ID_MENU_ABOUT = 901,
     ID_MENU_EXIT  = 902
 };
@@ -449,7 +453,7 @@ enum {
 #define TIMER_CD    2
 
 static MusicSystem g_sys;
-static HWND hLblNowPlaying, hLblWinTitle, hLblClock, hCdPanel, hLblCdInfo;
+static HWND hLblNowPlaying, hLblWinTitle, hLblClock, hCdPanel, hLblCdInfo, hLblVolume;
 static HWND hListCatalog, hListPlaylist, hListUpNext, hListHistory, hListGenreOut;
 static HWND hEditTitle, hEditArtist, hEditGenre, hEditDur, hEditFilePath, hEditFilterGenre;
 static HBRUSH g_brWinBg = NULL;
@@ -461,6 +465,8 @@ static HFONT  g_fontBold = NULL;
 static HFONT  g_fontMono = NULL;
 static int  g_isAudioOpen = 0;
 static int  g_isPaused = 0;
+static int  g_volumePct = 80;
+static int  g_isMuted = 0;
 static double g_cdAngle = 0.0;
 static int  g_cdSpinning = 0;
 
@@ -473,6 +479,37 @@ static void audioStop(void) {
         mciSendStringA("close current_song", NULL, 0, NULL);
         g_isAudioOpen = 0;
         g_isPaused = 0;
+    }
+}
+
+static void audioApplyVolume(void) {
+    int effectivePct = g_isMuted ? 0 : g_volumePct;
+    if (effectivePct < 0) effectivePct = 0;
+    if (effectivePct > 100) effectivePct = 100;
+
+    /* Set system waveOut volume (works for WAV and fallback) */
+    WORD chan = (WORD)((effectivePct * 0xFFFF) / 100);
+    DWORD dwVol = ((DWORD)chan << 16) | (DWORD)chan;
+    waveOutSetVolume(NULL, dwVol);
+
+    /* Set MCI stream volume 0..1000 (works for MP3 mpegvideo) */
+    if (g_isAudioOpen) {
+        char cmd[64];
+        snprintf(cmd, sizeof(cmd), "setaudio current_song volume to %d", effectivePct * 10);
+        mciSendStringA(cmd, NULL, 0, NULL);
+    }
+
+    if (hLblVolume) {
+        char bar[11];
+        int filled = effectivePct / 10;
+        for (int i = 0; i < 10; i++) {
+            bar[i] = (i < filled) ? '|' : '-';
+        }
+        bar[10] = '\0';
+        char vbuf[48];
+        if (g_isMuted) snprintf(vbuf, sizeof(vbuf), "VOL [MUTED] 0%%");
+        else snprintf(vbuf, sizeof(vbuf), "VOL [%s] %d%%", bar, g_volumePct);
+        SetWindowTextA(hLblVolume, vbuf);
     }
 }
 
@@ -493,6 +530,7 @@ static void audioPlayCurrentSong(void) {
     if (mciSendStringA("play current_song", NULL, 0, NULL) == 0) {
         g_isAudioOpen = 1;
         g_isPaused = 0;
+        audioApplyVolume();
     } else {
         mciSendStringA("close current_song", NULL, 0, NULL);
     }
@@ -750,11 +788,11 @@ static void applyRetroFont(HWND parent) {
     while (child) {
         if (child == hLblWinTitle && g_fontBold) {
             SendMessageA(child, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
-        } else if ((child == hLblNowPlaying || child == hLblCdInfo || child == hListCatalog ||
-                    child == hListPlaylist || child == hListUpNext || child == hListHistory ||
-                    child == hListGenreOut || child == hEditTitle || child == hEditArtist ||
-                    child == hEditGenre || child == hEditDur || child == hEditFilePath ||
-                    child == hEditFilterGenre) && g_fontMono) {
+        } else if ((child == hLblNowPlaying || child == hLblCdInfo || child == hLblVolume ||
+                    child == hListCatalog || child == hListPlaylist || child == hListUpNext ||
+                    child == hListHistory || child == hListGenreOut || child == hEditTitle ||
+                    child == hEditArtist || child == hEditGenre || child == hEditDur ||
+                    child == hEditFilePath || child == hEditFilterGenre) && g_fontMono) {
             SendMessageA(child, WM_SETFONT, (WPARAM)g_fontMono, TRUE);
         } else if (g_fontUi) {
             SendMessageA(child, WM_SETFONT, (WPARAM)g_fontUi, TRUE);
@@ -882,6 +920,16 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 WS_CHILD | WS_VISIBLE | SS_CENTER | SS_CENTERIMAGE,
                 922, 282, 162, 26, hwnd, (HMENU)ID_LBL_CD_INFO, NULL, NULL);
 
+            hLblVolume = CreateWindowExA(WS_EX_CLIENTEDGE, "STATIC", "VOL [||||||||--] 80%",
+                WS_CHILD | WS_VISIBLE | SS_CENTER | SS_CENTERIMAGE,
+                922, 322, 162, 24, hwnd, (HMENU)ID_LBL_VOLUME, NULL, NULL);
+            CreateWindowExA(0, "BUTTON", "Vol -", WS_CHILD | WS_VISIBLE,
+                922, 352, 50, 26, hwnd, (HMENU)ID_BTN_VOL_DOWN, NULL, NULL);
+            CreateWindowExA(0, "BUTTON", "Mute", WS_CHILD | WS_VISIBLE,
+                976, 352, 54, 26, hwnd, (HMENU)ID_BTN_VOL_MUTE, NULL, NULL);
+            CreateWindowExA(0, "BUTTON", "Vol +", WS_CHILD | WS_VISIBLE,
+                1034, 352, 50, 26, hwnd, (HMENU)ID_BTN_VOL_UP, NULL, NULL);
+
             /* Win95 Bottom Taskbar */
             CreateWindowExA(0, "BUTTON", "Start", WS_CHILD | WS_VISIBLE,
                 6, 524, 68, 24, hwnd, (HMENU)ID_BTN_START_MENU, NULL, NULL);
@@ -930,7 +978,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 SetBkColor(hdc, RGB(0, 0, 128));
                 return (LRESULT)g_brNavy;
             }
-            if (hCtl == hLblNowPlaying || hCtl == hLblCdInfo) {
+            if (hCtl == hLblNowPlaying || hCtl == hLblCdInfo || hCtl == hLblVolume) {
                 SetTextColor(hdc, RGB(0, 255, 102)); /* Phosphor green LCD */
                 SetBkColor(hdc, RGB(12, 20, 16));
                 return (LRESULT)g_brLcdBg;
@@ -1155,6 +1203,25 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 case ID_BTN_ALL_GENRES: {
                     SetWindowTextA(hEditFilterGenre, "");
                     refreshUI(NULL);
+                    break;
+                }
+                case ID_BTN_VOL_DOWN: {
+                    g_isMuted = 0;
+                    g_volumePct -= 10;
+                    if (g_volumePct < 0) g_volumePct = 0;
+                    audioApplyVolume();
+                    break;
+                }
+                case ID_BTN_VOL_UP: {
+                    g_isMuted = 0;
+                    g_volumePct += 10;
+                    if (g_volumePct > 100) g_volumePct = 100;
+                    audioApplyVolume();
+                    break;
+                }
+                case ID_BTN_VOL_MUTE: {
+                    g_isMuted = !g_isMuted;
+                    audioApplyVolume();
                     break;
                 }
                 case ID_BTN_START_MENU: {
