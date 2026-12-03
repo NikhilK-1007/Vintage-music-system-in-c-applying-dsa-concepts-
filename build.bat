@@ -2,10 +2,13 @@
 set GCC="C:\Program Files (x86)\Dev-Cpp\MinGW64\bin\gcc.exe"
 if not exist %GCC% set GCC=gcc
 
-%GCC% -Wall -Wextra -std=c11 playlist.c main.c -o playlist_app.exe
+%GCC% -Wall -Wextra -std=c11 main.c -o playlist_app.exe
 if errorlevel 1 exit /b 1
 
-%GCC% -Wall -Wextra -std=c11 playlist.c test_playlist.c -o test_playlist.exe
+%GCC% -Wall -Wextra -std=c11 test_playlist.c -o test_playlist.exe
+if errorlevel 1 exit /b 1
+
+%GCC% -Wall -Wextra -std=c11 music_playlist_gui.c -o music_playlist_gui.exe -lwinmm -lcomdlg32 -mwindows
 if errorlevel 1 exit /b 1
 
 echo Build succeeded! Running automated tests...

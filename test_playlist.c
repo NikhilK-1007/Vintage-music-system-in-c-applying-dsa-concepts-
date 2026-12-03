@@ -1,4 +1,5 @@
-#include "playlist.h"
+#define TEST_MODE
+#include "main.c"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
