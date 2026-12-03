@@ -280,7 +280,13 @@ static int addSongToCatalog(MusicSystem *sys, const char *title, const char *art
     safeCopy(s->genre, genre, MAX_GENRE_LEN);
     s->durationSec = (durationSec > 0) ? durationSec : 180;
     if (filePath && filePath[0] != '\0') {
-        safeCopy(s->filePath, filePath, MAX_PATH);
+        const char *p = filePath;
+        while (*p == ' ' || *p == '"') p++;
+        safeCopy(s->filePath, p, MAX_PATH);
+        size_t len = strlen(s->filePath);
+        while (len > 0 && (s->filePath[len - 1] == ' ' || s->filePath[len - 1] == '"')) {
+            s->filePath[--len] = '\0';
+        }
     } else {
         s->filePath[0] = '\0';
     }
